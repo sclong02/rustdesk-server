@@ -529,7 +529,21 @@ impl RendezvousServer {
                     // The supported client path sends PunchHoleRequest over TCP/WS.
                 }
                 Some(rendezvous_message::Union::PunchHoleSent(phs)) => {
-                    // UDP PunchHoleSent is intentionally unsupported to avoid UDP reflection/amplification
+                    // UDP punch: the controlled side sends this from the very socket it will
+                    // punch with, so `addr` is that socket's public mapping. The answer goes to
+                    // the controller over its pending TCP sink only, never back over UDP, so a
+                    // spoofed source cannot be used for reflection.
+                    allow_err!(self.handle_hole_sent(phs, addr, true).await);
+                }
+                Some(rendezvous_message::Union::TestNatRequest(_)) => {
+                    // UDP punch: tell the controller the public port of the socket it asked
+                    // from. The reply is no larger than the request.
+                    let mut msg_out = RendezvousMessage::new();
+                    msg_out.set_test_nat_response(TestNatResponse {
+                        port: addr.port() as _,
+                        ..Default::default()
+                    });
+                    socket.send(&msg_out, addr).await?
                 }
                 Some(rendezvous_message::Union::LocalAddr(la)) => {
                     // UDP LocalAddr is intentionally unsupported to avoid UDP reflection/amplification
@@ -638,7 +652,7 @@ impl RendezvousServer {
                     allow_err!(self.send_to_tcp_sync(msg_out, addr_b).await);
                 }
                 Some(rendezvous_message::Union::PunchHoleSent(phs)) => {
-                    allow_err!(self.handle_hole_sent(phs, addr, None).await);
+                    allow_err!(self.handle_hole_sent(phs, addr, false).await);
                 }
                 Some(rendezvous_message::Union::LocalAddr(la)) => {
                     allow_err!(self.handle_local_addr(la, addr, None).await);
@@ -718,17 +732,17 @@ impl RendezvousServer {
     }
 
     #[inline]
-    async fn handle_hole_sent<'a>(
+    async fn handle_hole_sent(
         &mut self,
         phs: PunchHoleSent,
         addr: SocketAddr,
-        socket: Option<&'a mut FramedSocket>,
+        is_udp: bool,
     ) -> ResultType<()> {
         // punch hole sent from B, tell A that B is ready to be connected
         let addr_a = AddrMangle::decode(&phs.socket_addr);
         log::debug!(
             "{} punch hole response to {:?} from {:?}",
-            if socket.is_none() { "TCP" } else { "UDP" },
+            if is_udp { "UDP" } else { "TCP" },
             &addr_a,
             &addr
         );
@@ -737,17 +751,16 @@ impl RendezvousServer {
             socket_addr: AddrMangle::encode(addr).into(),
             pk: self.get_pk(&phs.version, phs.id).await,
             relay_server: phs.relay_server.clone(),
+            is_udp,
+            upnp_port: phs.upnp_port,
+            socket_addr_v6: phs.socket_addr_v6.clone(),
             ..Default::default()
         };
         if let Ok(t) = phs.nat_type.enum_value() {
             p.set_nat_type(t);
         }
         msg_out.set_punch_hole_response(p);
-        if let Some(socket) = socket {
-            socket.send(&msg_out, addr_a).await?;
-        } else {
-            self.send_to_tcp(msg_out, addr_a).await;
-        }
+        self.send_to_tcp(msg_out, addr_a).await;
         Ok(())
     }
 
@@ -771,6 +784,7 @@ impl RendezvousServer {
             socket_addr: la.local_addr.clone(),
             pk: self.get_pk(&la.version, la.id).await,
             relay_server: la.relay_server,
+            socket_addr_v6: la.socket_addr_v6.clone(),
             ..Default::default()
         };
         p.set_is_local(true);
@@ -833,7 +847,17 @@ impl RendezvousServer {
             let peer_is_lan = self.is_lan(peer_addr);
             let is_lan = self.is_lan(addr);
             let mut relay_server = self.get_relay_server(addr.ip(), peer_addr.ip());
+            // Direct transports the controller offers beside the TCP punch. They are passed on
+            // as they came, except where this server forces the relay below.
+            let mut udp_port = ph.udp_port;
+            let mut upnp_port = ph.upnp_port;
+            let mut socket_addr_v6 = ph.socket_addr_v6.clone();
+            let mut force_relay = ph.force_relay;
             if ALWAYS_USE_RELAY.load(Ordering::SeqCst) || (peer_is_lan ^ is_lan) {
+                udp_port = 0;
+                upnp_port = 0;
+                socket_addr_v6 = Default::default();
+                force_relay = true;
                 if peer_is_lan {
                     // https://github.com/rustdesk/rustdesk-server/issues/24
                     relay_server = self.inner.local_ip.clone()
@@ -859,6 +883,7 @@ impl RendezvousServer {
                 msg_out.set_fetch_local_addr(FetchLocalAddr {
                     socket_addr,
                     relay_server,
+                    socket_addr_v6,
                     ..Default::default()
                 });
             } else {
@@ -872,6 +897,10 @@ impl RendezvousServer {
                     socket_addr,
                     nat_type: ph.nat_type,
                     relay_server,
+                    udp_port,
+                    upnp_port,
+                    socket_addr_v6,
+                    force_relay,
                     ..Default::default()
                 });
             }

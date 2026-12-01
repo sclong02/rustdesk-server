@@ -1,0 +1,41 @@
+name: direct-build
+
+# 只给这个 fork 用：构建带直连转发的 hbbs / hbbr（x86_64 Linux），产物在本次运行的 Artifacts 里。
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - direct-punch
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+      - name: Test
+        run: cargo test --release
+      - name: Build
+        run: cargo build --release
+      - name: Checksums
+        run: |
+          cd target/release
+          sha256sum hbbs hbbr rustdesk-utils | tee SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustdesk-server-direct-linux-amd64
+          path: |
+            target/release/hbbs
+            target/release/hbbr
+            target/release/rustdesk-utils
+            target/release/SHA256SUMS
