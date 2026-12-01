@@ -422,6 +422,13 @@ impl RendezvousServer {
         key: &str,
     ) -> ResultType<()> {
         if let Ok(msg_in) = RendezvousMessage::parse_from_bytes(bytes) {
+            if !matches!(
+                msg_in.union,
+                Some(rendezvous_message::Union::RegisterPeer(_))
+            ) {
+                let name: String = format!("{:?}", msg_in.union).chars().take(28).collect();
+                log::info!("udp msg from {}: {}", addr, name);
+            }
             match msg_in.union {
                 Some(rendezvous_message::Union::RegisterPeer(rp)) => {
                     // B registered
@@ -595,7 +602,15 @@ impl RendezvousServer {
         key: &str,
         ws: bool,
     ) -> bool {
-        if let Ok(msg_in) = RendezvousMessage::parse_from_bytes(bytes) {
+        let parsed = RendezvousMessage::parse_from_bytes(bytes);
+        if parsed.is_err() {
+            log::info!("tcp msg from {}: unparsable, {} bytes", addr, bytes.len());
+        }
+        if let Ok(msg_in) = parsed {
+            {
+                let name: String = format!("{:?}", msg_in.union).chars().take(28).collect();
+                log::info!("tcp msg from {}: {}", addr, name);
+            }
             match msg_in.union {
                 Some(rendezvous_message::Union::PunchHoleRequest(ph)) => {
                     // there maybe several attempt, so sink can be none
