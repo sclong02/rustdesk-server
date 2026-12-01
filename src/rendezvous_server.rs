@@ -538,6 +538,7 @@ impl RendezvousServer {
                 Some(rendezvous_message::Union::TestNatRequest(_)) => {
                     // UDP punch: tell the controller the public port of the socket it asked
                     // from. The reply is no larger than the request.
+                    log::info!("UDP nat test from {}", addr);
                     let mut msg_out = RendezvousMessage::new();
                     msg_out.set_test_nat_response(TestNatResponse {
                         port: addr.port() as _,
@@ -740,11 +741,13 @@ impl RendezvousServer {
     ) -> ResultType<()> {
         // punch hole sent from B, tell A that B is ready to be connected
         let addr_a = AddrMangle::decode(&phs.socket_addr);
-        log::debug!(
-            "{} punch hole response to {:?} from {:?}",
+        log::info!(
+            "{} punch hole response to {:?} from {:?}: nat={:?} v6={}",
             if is_udp { "UDP" } else { "TCP" },
             &addr_a,
-            &addr
+            &addr,
+            phs.nat_type,
+            !phs.socket_addr_v6.is_empty()
         );
         let mut msg_out = RendezvousMessage::new();
         let mut p = PunchHoleResponse {
@@ -853,6 +856,17 @@ impl RendezvousServer {
             let mut upnp_port = ph.upnp_port;
             let mut socket_addr_v6 = ph.socket_addr_v6.clone();
             let mut force_relay = ph.force_relay;
+            log::info!(
+                "punch request {} -> {} ({}): nat={:?} udp_port={} upnp_port={} v6={} force_relay={}",
+                addr,
+                id,
+                peer_addr,
+                ph.nat_type,
+                udp_port,
+                upnp_port,
+                !socket_addr_v6.is_empty(),
+                force_relay
+            );
             if ALWAYS_USE_RELAY.load(Ordering::SeqCst) || (peer_is_lan ^ is_lan) {
                 udp_port = 0;
                 upnp_port = 0;
